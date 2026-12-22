@@ -1,0 +1,21 @@
+# Dependencies: reinstalled in the image by `npm i`
+node_modules
+**/node_modules
+
+# Git
+.git
+.gitignore
+.gitattributes
+
+# Host logs and transient files
+*.log
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Secrets: provided at runtime (env_file / volumes), never baked into the image
+.env
+dist/

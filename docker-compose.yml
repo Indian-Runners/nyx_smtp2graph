@@ -1,0 +1,41 @@
+# nyx_smtp2graph - local run
+#
+# Usage
+#   cp .env.example .env                 # then fill in the secrets
+#   mkdir -p dist && cp config.example.yml dist/config.yml   # then edit it
+#   docker compose up --build -d         # build & start in background
+#   docker compose logs -f smtp2graph    # follow logs
+#   docker compose down                  # stop
+#
+# Test (from the host, once the container is up):
+#   python test_send.py                  # sends a mail to localhost:587
+#
+# Notes
+#   - config.yml and the keys are mounted read-only from ./dist (never baked into the image).
+#   - Secrets go in .env, not in config.yml.
+#   - If config.yml defines an outbound proxy, the host must be able to reach it.
+
+services:
+  smtp2graph:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: nyx_smtp2graph:local
+    container_name: smtp2graph
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "587:587"
+    volumes:
+      # Config + keys (read-only). Edit the file then `docker compose restart smtp2graph`.
+      - ./dist/config.yml:/etc/opt/smtp2graph/config.yml:ro
+      - ./dist/private.key:/etc/opt/smtp2graph/private.key:ro
+      - ./dist/server.crt:/etc/opt/smtp2graph/server.crt:ro
+      - ./dist/client.key:/etc/opt/smtp2graph/client.key:ro
+      # Queue and logs survive a down/up
+      - smtp2graph_mailroot:/etc/opt/smtp2graph/mailroot
+      - smtp2graph_logs:/etc/opt/smtp2graph/logs
+
+volumes:
+  smtp2graph_mailroot:
+  smtp2graph_logs:

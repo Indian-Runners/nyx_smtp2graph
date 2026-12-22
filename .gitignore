@@ -1,0 +1,11 @@
+node_modules
+dist
+mailroot
+logs
+config.yml
+*.key
+*.crt
+*.pem
+*.log
+.env
+.DS_Store
