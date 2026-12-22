@@ -57,11 +57,18 @@ The queue (`mailroot`) and the logs are Docker volumes, so pending mails survive
 
 ## Build
 
-The image is built and pushed by `.github/workflows/build-smtp2graph.yml` on a push to `main`/`master` whose
-commit message contains `smtp2graph:vX.Y.Z`:
+No image is published from this repository. To get one, **fork it into your organization** and let the fork build
+it into its own GitHub Container Registry:
 
-- `<DOCKERHUB_USERNAME>/nyx_smtp2graph:vX.Y.Z` and `:latest`;
-- `linux/amd64` and `linux/arm64`.
+1. Fork `Indian-Runners/nyx_smtp2graph` into your organization.
+2. In the fork, enable GitHub Actions (forks have them disabled by default).
+3. Push a commit to `main`/`master` whose message contains `smtp2graph:vX.Y.Z`, or run the workflow
+   *Build and Push SMTP2Graph Multi-Platform Container* by hand with a version.
+
+`.github/workflows/build-smtp2graph.yml` then pushes `ghcr.io/<your-org>/nyx_smtp2graph:vX.Y.Z` and `:latest`, for
+`linux/amd64` and `linux/arm64`. No secret is needed: the workflow logs in with its own `GITHUB_TOKEN`. If the
+package already exists in your organization (created by hand or by another repository), give the fork the **Write**
+role in the package settings (*Manage Actions access*), or the push fails with `permission_denied`.
 
 Local build: `npm i && npm run build` (output in `dist/server.js`), or `docker build -t nyx_smtp2graph .`.
 
