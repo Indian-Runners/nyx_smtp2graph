@@ -6,6 +6,8 @@ config.yml
 *.key
 *.crt
 *.pem
+!test/localhost.key
+!test/localhost.crt
 *.log
 .env
 .DS_Store
