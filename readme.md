@@ -8,7 +8,7 @@ Many devices (BMS, PLCs, alarm systems, recorders…) can only send mail to a pl
 modern authentication Microsoft 365 requires. They keep their usual SMTP settings and point to this container; it
 handles OAuth and sends through Graph.
 
-It is a fork of [RoelVB/SMTP2Graph](https://github.com/RoelVB/SMTP2Graph) v0.1.0 (GPL-3.0), packaged as a Docker
+It is a fork of [RoelVB/SMTP2Graph](https://github.com/RoelVB/SMTP2Graph) v1.1.5 (GPL-3.0), packaged as a Docker
 container only.
 
 ## How it works
@@ -25,6 +25,12 @@ Modes (`mode` in `config.yml`): `full` (receive and send), `receive` (queue only
 `config.yml` (see [config.example.yml](config.example.yml), validated by [config.schema.json](config.schema.json))
 is mounted in `/etc/opt/smtp2graph/`, together with the TLS key and certificate and, if used, the client certificate
 key.
+
+What this repository adds to v1.1.5: secrets from environment variables, the `proxy` URL, `allowedRcpt`, the
+tenant given as a domain, `forcedSender` (former place of `send.forceMailbox`, still accepted), the cause of a failure
+in the log line and a `SENT` line per mail.
+
+Without `tlsKeyPath` and `tlsCertPath`, STARTTLS is not offered: a client that requires it cannot connect.
 
 Secrets are better passed as environment variables; they override `config.yml`:
 
@@ -69,6 +75,9 @@ it into its own GitHub Container Registry:
 `linux/amd64` and `linux/arm64`. No secret is needed: the workflow logs in with its own `GITHUB_TOKEN`. If the
 package already exists in your organization (created by hand or by another repository), give the fork the **Write**
 role in the package settings (*Manage Actions access*), or the push fails with `permission_denied`.
+
+Tests of the SMTP server, without Microsoft: `npm ci && npm run build && npm run test:receive` (see
+[test/readme.md](test/readme.md)).
 
 Local build: `npm i && npm run build` (output in `dist/server.js`), or `docker build -t nyx_smtp2graph .`.
 

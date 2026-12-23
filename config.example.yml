@@ -10,10 +10,17 @@
 mode: full
 # Optional: outbound HTTP/HTTPS proxy used to reach Microsoft Graph
 # proxy: http://proxy.example.com:3128
+# or, with its parts apart:
+# httpProxy:
+#   host: proxy.example.com
+#   port: 3128
+#   protocol: http # Optional: http or https (default: http)
+#   username: user # Optional
+#   password: pass # Optional
 # Required (in 'full' and 'send' mode): App. registration information
 send:
   appReg:
-    tenant: contoso # The name of the tenant (what comes before .onmicrosoft.com)
+    tenant: contoso # The name of the tenant (what comes before .onmicrosoft.com), a domain of the tenant or the tenant ID (GUID)
     id: 01234567-89ab-cdef-0123-456789abcdef
     certificate:
       thumbprint: 0123456789ABCDEF0123456789ABCDEF01234567
@@ -24,6 +31,8 @@ send:
   retryLimit: 10 # Default: 3
   # Optional: Minutes between tries
   retryInterval: 10 # Default: 5
+  # Optional: always send from this mailbox. It must have permission to send as or on behalf of the From address
+  # forceMailbox: smtp2graph@example.com
 
 # Optional: SMTP server config
 receive:
@@ -59,7 +68,7 @@ receive:
   allowedRcpt:
     - recipient1@example.com
     - recipient2@example.com
-  # Optional: Allows authentication even if connection is not secured first (default: false)
+  # Optional: Allows authentication even if connection is not secured first, when tlsKeyPath and tlsCertPath are set (default: false)
   allowInsecureAuth: true
   # Optional: Require login
   requireAuth: true
@@ -69,3 +78,11 @@ receive:
       password: P@ssword!
       allowedFrom: # Optional
         - noreply@example.com
+  # Optional: stop accepting connections above a number of connections in a period
+  # rateLimit:
+  #   duration: 600 # Seconds (default: 600)
+  #   limit: 10000 # Connections in the period (default: 10000)
+  # Optional: block logins after a number of failed attempts in a period
+  # authLimit:
+  #   duration: 60 # Seconds (default: 60)
+  #   limit: 10 # Attempts in the period (default: 10)

@@ -1,7 +1,7 @@
 import fs from 'fs';
 import readline from 'readline';
 import { Mutex, Semaphore } from 'async-mutex';
-import axios, { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
+import axios, { AxiosRequestConfig, AxiosResponse, isAxiosError } from 'axios';
 import { Base64Encode } from 'base64-stream';
 import addressparser from 'nodemailer/lib/addressparser';
 import { ConfidentialClientApplication } from '@azure/msal-node';
@@ -10,8 +10,9 @@ import { UnrecoverableError } from './Constants';
 import { prefixedLog } from './Logger';
 import { proxyClient, proxyAgent } from './ProxyClient';
 
-
 export class MailboxAccessDenied extends UnrecoverableError { }
+export class InvalidMailContent extends UnrecoverableError { }
+export class MessageSizeExceeded extends UnrecoverableError { }
 
 const log = prefixedLog('Mailer');
 
@@ -21,28 +22,25 @@ export class Mailer
     static #aquireTokenMutex = new Mutex();
     /** Prevent sending more than 4 messages in parallel (see: https://learn.microsoft.com/en-us/graph/throttling-limits#outlook-service-limits) */
     static #sendSemaphore = new Semaphore(4);
-    
-    static #msalClient = (Config.clientId && Config.clientSecret)?new ConfidentialClientApplication({
+
+    static #msalClient = (Config.clientId && (Config.clientSecret || (Config.clientCertificateThumbprint && Config.clientCertificateKeyPath)))?new ConfidentialClientApplication({
         auth: {
-            authority: `https://login.microsoftonline.com/${Config.clientTenant}`,
+            authority: Config.msalAuthority,
             clientId: Config.clientId,
             clientSecret: Config.clientSecret,
-            /*clientCertificate: Config.clientCertificateThumbprint && Config.clientCertificateKeyPath?{
+            clientCertificate: Config.clientCertificateThumbprint && Config.clientCertificateKeyPath?{
                 thumbprint: Config.clientCertificateThumbprint,
                 privateKey: Config.clientCertificateKey!,
-            }:undefined,*/
-           
+            }:undefined,
         },
-        system: {
-            networkClient: proxyClient
-        }
+        system: proxyAgent?{networkClient: proxyClient}:undefined, // We use our custom implementation, because the `proxyUrl` property doesn't want to work
     }):undefined;
 
     static async sendEml(filePath: string)
     {
         return this.#sendSemaphore.runExclusive(async ()=>{
             // Determine the sender
-            let sender = Config.forcedSender;
+            let sender = Config.forceMailbox;
             if(!sender) // There's no forced sender in the config, so we get it from the mail data
             {
                 const senderObj = await this.#findSender(filePath);
@@ -56,35 +54,39 @@ export class Mailer
             // Send the message
             const readStream = fs.createReadStream(filePath);
             try {
-                log('info', proxyAgent ? `Sending via proxy: ${Config.proxyUrl}` : 'Sending direct (no proxy configured)');
+                log('verbose', proxyAgent?'Sending through the proxy':'Sending without a proxy');
                 await this.#retryableRequest({
                     method: 'post',
                     url: `https://graph.microsoft.com/v1.0/users/${sender}/sendMail`,
                     data: readStream.pipe(new Base64Encode()),
-                    // Route through the proxy from config.yml ("proxy:") when set; otherwise connect directly.
-                    httpsAgent: proxyAgent,
-                    proxy: false, // Disable axios's built-in (unreliable) proxy handling; tunneling is done via httpsAgent
                     headers: {
                         Authorization: `Bearer ${token}`,
                         'Content-Type': 'text/plain',
                         'User-Agent': `SMPT2Graph/${VERSION}`,
                     },
+                    // Tunnel through the configured proxy, axios's own proxy handling is unreliable
+                    httpsAgent: proxyAgent,
+                    proxy: false,
                 });
             } catch(error: any) {
-                if('response' in error && (error as AxiosError).response?.data)
+                if(isAxiosError(error) && error.response?.data)
                 {
-                    const data = (error as AxiosError).response?.data as any;
+                    const data = error.response?.data;
                     if('error' in data && 'code' in data.error)
                     {
                         if(data.error.code === 'ErrorAccessDenied')
                             throw new MailboxAccessDenied(`Access to mailbox "${sender}" denied`);
+                        else if(data.error.code === 'ErrorMimeContentInvalidBase64String')
+                            throw new InvalidMailContent(`Invalid content for mail "${filePath}"`);
+                        else if(data.error.code === 'ErrorMessageSizeExceeded')
+                            throw new MessageSizeExceeded(`The message exceeds the maximum supported size for mail "${filePath}"`);
                         else
                             throw new Error(JSON.stringify(data.error));
                     }
                     else
                         throw data;
                 }
-                else if(axios.isAxiosError(error)) // Don't rethrow the AxiosError itself: its config (logged as JSON) holds the Bearer token
+                else if(isAxiosError(error)) // Don't rethrow the AxiosError itself: its config holds the Bearer token
                     throw new Error(`Graph request failed: ${error.code ?? ''} ${error.message}`.trim());
                 else
                     throw error;
@@ -97,48 +99,47 @@ export class Mailer
     /** Automatically retry a request when it's being throttled by the Graph API */
     static async #retryableRequest<RequestData = any, ReponseData = any>(request: AxiosRequestConfig<RequestData>): Promise<AxiosResponse<RequestData, ReponseData>>
     {
-        
         const retryLimit = 3;
-        
-        let response: AxiosResponse<RequestData, ReponseData>|undefined;
         let retryCount = 0;
-        let lastError: Error|undefined;
         let wait = 200;
 
         const retry = async (): Promise<AxiosResponse<RequestData, ReponseData>> =>
         {
-            if(retryCount >= retryLimit) // We've reached our retry limit
-                throw lastError;
-            else
-                retryCount++;
+            const abortController = new AbortController();
+            const connectTimeout = setTimeout(()=>abortController.abort(`Server did not respond within 10 seconds`), 10000);
+            const overallTimeout = setTimeout(()=>abortController.abort(`Failed to send message within 120 seconds`), 120000);
 
-            // If we don't have a response yet, or status 429, 503 or 504 we can try the request (again)
-            if(typeof response === "undefined" || response?.status === 429 || response?.status === 503 || response?.status === 504)
-            {
-                if(typeof response !== 'undefined') // This is NOT our first try?
+            try {
+                return await axios({
+                    ...request,
+                    signal: abortController.signal,
+                    onUploadProgress: progress=>{
+                        clearTimeout(connectTimeout);
+                    },
+                });
+            } catch(error) {
+                if(++retryCount > retryLimit) // We've reached our retry limit?
+                    throw error;
+                else if(isAxiosError(error) && (error.response?.status === 429 || error.response?.status === 503 || error.response?.status === 504)) // We got a retryable response?
                 {
-                    const retryAfter = response.headers['Retry-After'];
+                    const retryAfter = error.response.headers['Retry-After'];
                     if(retryAfter && !isNaN(retryAfter)) // We got throttled
                         wait = parseInt(retryAfter) * 1000;
                     else
                         wait *= 2;
 
                     await this.#sleep(wait);
-                }
 
-                try {
-                    
-                    response = await axios(request);
-                    //console.log(response)
-                    return response!;
-                } catch(error: any) {
-                    lastError = error;
-                    //console.log(error)
                     return retry();
                 }
+                else if(axios.isCancel(error) && abortController.signal.aborted)
+                    throw abortController.signal.reason;
+                else // Unknown error response, throw the error
+                    throw error;
+            } finally {
+                clearTimeout(connectTimeout);
+                clearTimeout(overallTimeout);
             }
-            else
-                return response;
         };
 
         return retry();
@@ -180,6 +181,7 @@ export class Mailer
     {
         return this.#aquireTokenMutex.runExclusive(async ()=>{
             if(!this.#msalClient) throw new UnrecoverableError('Trying to login without an application registration');
+
             const res = await this.#msalClient.acquireTokenByClientCredential({
                 scopes: ['https://graph.microsoft.com/.default'],
             });

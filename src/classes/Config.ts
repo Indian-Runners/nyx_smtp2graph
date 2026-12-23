@@ -2,7 +2,11 @@ import fs from 'fs';
 import { parse as parseYaml } from 'yaml';
 import IPCIDR from 'ip-cidr';
 
-interface IConfig
+// Set the working dir based on the --baseDir argument
+const baseDir = process.argv.find(arg=>arg.startsWith('--baseDir=') && arg.length > 10)?.substring(10);
+if(baseDir) process.chdir(baseDir);
+
+export interface IConfig
 {
     mode: 'full'|'receive'|'send';
     send?: {
@@ -23,6 +27,8 @@ interface IConfig
         retryLimit?: number;
         /** Minutes between tries */
         retryInterval?: number;
+        /** Always send from this mailbox */
+        forceMailbox?: string;
     },
     receive?: {
         /** The port on which the SMTP server will listen (default: 25) */
@@ -45,7 +51,7 @@ interface IConfig
         allowedFrom?: string[];
         /** Only accept those addresses as RCPT addresses */
         allowedRcpt?: string[];
-        /** Allows authentication even if connection is not secured first */
+        /** Allows authentication even if connection is not secured first, when tlsKeyPath and tlsCertPath are set */
         allowInsecureAuth?: boolean;
         /** Require login */
         requireAuth?: boolean;
@@ -59,10 +65,17 @@ interface IConfig
             limit?: number;
         };
     },
-    /** Always send from this email address (must be a mailbox, can't be a distribution list */
+    /** Always send from this mailbox. Former place of `send.forceMailbox`, still accepted */
     forcedSender?: string;
-    /** Optional HTTP/HTTPS proxy URL (e.g. http://proxy.example.com:8080) */
+    /** Optional HTTP/HTTPS proxy URL (e.g. http://proxy.example.com:8080), short form of `httpProxy` */
     proxy?: string;
+    httpProxy?: {
+        host: string,
+        port: number,
+        protocol?: 'http'|'https',
+        username?: string,
+        password?: string,
+    }
 }
 
 export class InvalidConfig extends Error { }
@@ -117,11 +130,29 @@ export class Config
             throw new InvalidConfig(`Property "receive.authLimit.duration" should be a number`);
         else if(this.smtpAuthLimitDuration && typeof this.smtpAuthLimitDuration !== 'number')
             throw new InvalidConfig(`Property "receive.authLimit.limit" should be a number`);
+        else if(this.#config.httpProxy && typeof this.#config.httpProxy.host !== 'string')
+            throw new InvalidConfig(`Property "httpProxy.host" should be a string`);
+        else if(this.#config.httpProxy && typeof this.#config.httpProxy.port !== 'number')
+            throw new InvalidConfig(`Property "httpProxy.port" should be a number`);
+        else if(this.#config.httpProxy?.protocol && !['http','https'].includes(this.#config.httpProxy.protocol))
+            throw new InvalidConfig(`Property "httpProxy.protocol" should be a http or https`);
+        else if(this.#config.httpProxy?.username && !this.#config.httpProxy.password)
+            throw new InvalidConfig(`Property "httpProxy.username" is defined without "httpProxy.password"`);
+        else if(this.#config.httpProxy?.password && !this.#config.httpProxy.username)
+            throw new InvalidConfig(`Property "httpProxy.password" is defined without "httpProxy.username"`);
     }
 
     static get mode()
     {
         return this.#config.mode.toLowerCase() as IConfig['mode'];
+    }
+
+    static get msalAuthority()
+    {
+        if(this.clientTenant?.includes('.') || /^[0-9a-f]{8}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{12}$/i.test(this.clientTenant || '')) // We got a domain or a GUID instead of name?
+            return `https://login.microsoftonline.com/${this.clientTenant}`;
+        else
+            return `https://login.microsoftonline.com/${this.clientTenant}.onmicrosoft.com`;
     }
 
     static get clientTenant()
@@ -165,19 +196,14 @@ export class Config
         return this.#config.send?.retryInterval ?? 5;
     }
 
-    static get forcedSender()
+    static get forceMailbox()
     {
-        return this.#config.forcedSender;
-    }
-
-    static get proxyUrl()
-    {
-        return this.#config.proxy;
+        return this.#config.send?.forceMailbox ?? this.#config.forcedSender;
     }
 
     static get smtpPort(): number
     {
-        return this.#config.receive?.port ?? 25;
+        return this.#config.receive?.port ?? this.getConfigArg('receive.port', 'number') ?? 25;
     }
 
     static get smtpListenIp()
@@ -210,6 +236,11 @@ export class Config
     {
         if(this.smtpTlsCertPath && fs.existsSync(this.smtpTlsCertPath))
             return fs.readFileSync(this.smtpTlsCertPath);
+    }
+
+    static get smtpAllowTls()
+    {
+        return Boolean(this.smtpTlsCertPath && this.smtpTlsKeyPath && fs.existsSync(this.smtpTlsCertPath) && fs.existsSync(this.smtpTlsKeyPath));
     }
 
     /** Maximum message size in bytes */
@@ -266,6 +297,18 @@ export class Config
     static get smtpAuthLimitLimit()
     {
         return this.#config.receive?.authLimit?.limit ?? 10;
+    }
+
+    /** URL of the outbound proxy, from `proxy` or `httpProxy` */
+    static get proxyUrl(): string | undefined
+    {
+        if(this.#config.proxy) return this.#config.proxy;
+
+        const httpProxy = this.#config.httpProxy;
+        if(!httpProxy) return undefined;
+
+        const auth = httpProxy.username?`${encodeURIComponent(httpProxy.username)}:${encodeURIComponent(httpProxy.password || '')}@`:'';
+        return `${httpProxy.protocol || 'http'}://${auth}${httpProxy.host}:${httpProxy.port}`;
     }
 
     /** Check if an IP address is allowed to connect */
@@ -374,6 +417,26 @@ export class Config
             else
                 users.push({username: smtpUser, password: smtpPassword});
         }
+    }
+
+    /** Get config value from CLI argument */
+    static getConfigArg(key: string, type: 'string'): string|undefined;
+    static getConfigArg(key: string, type: 'number'): number|undefined;
+    static getConfigArg(key: string, type: 'number'|'string'): number|string|undefined
+    {
+        key = key.toLowerCase();
+        const arg = process.argv.find(f=>f.toLowerCase().startsWith(`--${key}`));
+        
+        const value: string|undefined = arg?.split('=')[1];
+        if(value === undefined) return undefined;
+
+        if(type === 'number') // Get the number value
+        {
+            if(value !== '' && !isNaN(value as any))
+                return Number(value);
+        }
+        else if(type === 'string') // Get the string value
+            return value;
     }
 
 }

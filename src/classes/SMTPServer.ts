@@ -1,8 +1,12 @@
 import fs from 'fs';
 import path from 'path';
+import { randomUUID } from 'crypto';
 import { SMTPServer as NodeSMTP, SMTPServerOptions } from 'smtp-server';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 import MailComposer from 'nodemailer/lib/mail-composer';
+import addressparser, { Address } from 'nodemailer/lib/addressparser';
+const Splitter = require('mailsplit').Splitter;
+const Joiner = require('mailsplit').Joiner;
 import { Config } from './Config';
 import { prefixedLog } from './Logger';
 import { MailQueue } from './MailQueue';
@@ -24,9 +28,7 @@ export class SMTPServer
 
     constructor(queue: MailQueue)
     {
-        log("info", "Step3")
         this.#queue = queue;
-        log("info", "Step4")
         this.#server = new NodeSMTP({
             onConnect: this.#onConnect,
             onAuth: this.#onAuth,
@@ -35,22 +37,28 @@ export class SMTPServer
             onData: this.#onData,
             authOptional: !Config.smtpRequireAuth,
             banner: Config.smtpBanner ?? `SMTP2Graph ${VERSION}`,
-            allowInsecureAuth: Config.smtpAllowInsecureAuth,
             size: Config.smtpMaxSize,
             secure: Config.smtpSecure,
             key: Config.smtpTlsKey,
             cert: Config.smtpTlsCert,
-        });
-
-        this.#server.on('error', error=>{
-            log('error', `An error occured`, {error});
+            allowInsecureAuth: Config.smtpAllowTls?Config.smtpAllowInsecureAuth:true,
+            disabledCommands: Config.smtpAllowTls?undefined:['STARTTLS'],
         });
     }
 
     listen()
     {
-        this.#server.listen(Config.smtpPort, Config.smtpListenIp, ()=>{
-            log('info', `Server started on ${Config.smtpListenIp || 'any-ip'}:${Config.smtpPort}`);
+        return new Promise<void>((resolve, reject)=>{
+            this.#server.on('error', reject);
+
+            this.#server.listen(Config.smtpPort, Config.smtpListenIp, ()=>{
+                log('info', `Server started on ${Config.smtpListenIp || 'any-ip'}:${Config.smtpPort}`);
+                this.#server.off('error', reject);
+                this.#server.on('error', error=>{
+                    log('error', `An error occured`, {error});
+                });
+                resolve();
+            });
         });
     }
 
@@ -108,34 +116,76 @@ export class SMTPServer
 
         const mail = new MailComposer({
             messageId: session.id,
-            envelope: {
-                from: session.envelope.mailFrom.address,
-                to: session.envelope.rcptTo.map(r=>r.address),
-            },
             raw: stream,
         });
 
-        const tmpFile = path.join(this.#queue.tempPath, `${session.id}.eml`);
+        // Inject BCC header if necessary
+        const envelope = {...session.envelope}; // We need a copy, because the envelope object will get overwritten while parsing
+        const splitter = new Splitter();
+        splitter.on('data', (data: any)=>{
+            if(data.type === 'node')
+            {
+                // Inject from header if needed
+                try {
+                    if(!data.headers.hasHeader('From') && envelope.mailFrom)
+                        data.headers.add('From', envelope.mailFrom.address);
+                } catch(error) {
+                    log('error', `Failed to inject from header`, {error});
+                }
+
+                // Inject bcc header if needed
+                try {
+                    if(!data.headers.hasHeader('Bcc')) // We don't have a BCC header?
+                    {
+                        // Collect all TO and CC recipients
+                        const visibleRecipients: Address[] = [];
+                        if(data.headers.hasHeader('To')) visibleRecipients.push(...addressparser(data.headers.get('To'), {flatten: true}));
+                        if(data.headers.hasHeader('Cc')) visibleRecipients.push(...addressparser(data.headers.get('Cc'), {flatten: true}));
+
+                        // Check if there are recipients missing from TO/CC, in that case we add them as BCC
+                        const bcc = envelope.rcptTo.filter(rcpt=>!visibleRecipients.some(visible=>visible.address.toLowerCase()===rcpt.address.toLowerCase()));
+                        if(bcc.length) data.headers.add('Bcc', bcc.map(r=>r.address).join(', '));
+                    }
+                } catch(error) {
+                    log('error', `Failed to inject BCC header`, {error});
+                }
+            }
+        });
+
+        // Create the EML file
+        const tmpFile = path.join(this.#queue.tempPath, `${session.id}-${randomUUID().toString()}.eml`);
         const writeStream = fs.createWriteStream(tmpFile);
-        const mailStream = mail.compile().createReadStream();
-        mailStream.pipe(writeStream);
-        mailStream.on('end', ()=>{
+        const mailCompile = mail.compile();
+        (mailCompile as any).keepBcc = true;
+        mailCompile.createReadStream().pipe(splitter).pipe(new Joiner()).pipe(writeStream);
+
+        // Windows can keep a handle open for a short time even after 'finish' fires.
+        // the rename that occurs in MailQueue.add must wait until the underlying
+        // file descriptor is closed, which is signalled by the 'close' event.
+        writeStream.on('close', () => {
             if(stream.sizeExceeded)
             {
                 const err = new Error('Message exceeds fixed maximum message size');
                 (<any>err).responseCode = 552;
                 callback(err);
-                writeStream.close(()=>{
+
+                try {
                     fs.unlinkSync(tmpFile);
-                });
+                } catch {
+                    // ignore, it may already be removed by cleanup logic
+                }
             }
             else
             {
                 callback();
-                writeStream.close(()=>{
-                    this.#queue.add(tmpFile);
-                });
+                this.#queue.add(tmpFile);
             }
+        });
+
+        // ensure the stream is ended when the mail compiles (pipe will do this for us,
+        // but explictly listening for 'finish' lets us log/debug if needed)
+        writeStream.on('finish', ()=>{
+            log('verbose', 'EML write finished, waiting for close');
         });
     };
     

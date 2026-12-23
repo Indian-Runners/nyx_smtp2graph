@@ -77,11 +77,6 @@
             "title": "Operation mode",
             "type": "string"
         },
-        "proxy": {
-            "type": "string",
-            "title": "Outbound proxy",
-            "description": "Optional HTTP/HTTPS proxy URL used to reach Microsoft Graph (e.g. http://proxy.example.com:8080)"
-        },
         "send": {
             "type": "object",
             "required": [
@@ -110,7 +105,7 @@
                     "properties": {
                         "tenant": {
                             "title": "Tenant name",
-                            "description": "The part that comes before .onmicrosoft.com",
+                            "description": "The part that comes before .onmicrosoft.com OR your tenantID (GUID)",
                             "type": "string"
                         },
                         "id": {
@@ -150,6 +145,11 @@
                     "title": "Minutes between tries",
                     "description": "Default: 5 minutes",
                     "type": "integer"
+                },
+                "forceMailbox": {
+                    "title": "Always send from this mailbox",
+                    "description": "Must be a mailbox, can't be a distribution list",
+                    "type": "string"
                 }
             }
         },
@@ -267,17 +267,8 @@
                     "title": "Accepted FROM addresses",
                     "description": "Only accept those addresses as FROM addresses"
                 },
-                "allowedRcpt": {
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/emailArray"
-                        }
-                    ],
-                    "title": "Accepted RCPT addresses",
-                    "description": "Only accept those addresses as RCPT addresses"
-                },
                 "allowInsecureAuth": {
-                    "title": "Allows authentication even if connection is not secured first",
+                    "title": "Allows authentication even if connection is not secured first, when tlsKeyPath and tlsCertPath are set",
                     "description": "Default: false",
                     "type": "boolean"
                 },
@@ -345,8 +336,60 @@
                             "type": "integer"
                         }
                     }
+                },
+                "allowedRcpt": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/emailArray"
+                        }
+                    ],
+                    "title": "Accepted RCPT addresses",
+                    "description": "Only accept those addresses as RCPT addresses"
                 }
             }
+        },
+        "httpProxy": {
+            "title": "Use HTTP proxy",
+            "type": "object",
+            "required": [
+                "host",
+                "port"
+            ],
+            "properties": {
+                "host": {
+                    "title": "Hostname or IP for the proxy",
+                    "type": "string"
+                },
+                "port": {
+                    "title": "Proxy port",
+                    "type": "integer"
+                },
+                "protocol": {
+                    "title": "http or https (default: http)",
+                    "type": "string",
+                    "oneOf": [
+                        {
+                            "const": "http"
+                        },
+                        {
+                            "const": "https"
+                        }
+                    ]
+                },
+                "username": {
+                    "title": "Username for proxy authentication",
+                    "type": "string"
+                },
+                "password": {
+                    "title": "Password for proxy authentication",
+                    "type": "string"
+                }
+            }
+        },
+        "proxy": {
+            "type": "string",
+            "title": "Outbound proxy",
+            "description": "Optional HTTP/HTTPS proxy URL used to reach Microsoft Graph (e.g. http://proxy.example.com:8080)"
         },
         "forcedSender": {
             "title": "Always send from this mailbox",

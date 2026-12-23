@@ -1,8 +1,4 @@
-#!/bin/bash
-while true;
-        do
-        echo 'Starting SMTP2GRAPH'
-        cd /etc/opt/smtp2graph
-        node ./server.js
-        sleep 5
-        done
+#!/bin/sh
+# exec: node receives the stop signal of Docker, and a crash stops the container, which its restart policy starts again
+cd /etc/opt/smtp2graph || exit 1
+exec node ./server.js
